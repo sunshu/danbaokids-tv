@@ -56,13 +56,18 @@ jobs:
           fi
 
       - name: Decode optional Release Keystore
-        if: env.KEYSTORE_BASE64 != ''
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         shell: bash
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/release.jks"
-          echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
+          if [[ -n "$KEYSTORE_BASE64" ]]; then
+            echo "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "${RUNNER_TEMP}/release.jks"
+            ls -lh "${RUNNER_TEMP}/release.jks"
+            echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
+            echo "Release keystore decoded successfully."
+          else
+            echo "ANDROID_KEYSTORE_BASE64 secret is empty; falling back to debug signing."
+          fi
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
