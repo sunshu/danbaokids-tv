@@ -96,11 +96,15 @@ jobs:
           mkdir -p dist
           if [[ "${{ steps.meta.outputs.is_release }}" == "true" ]]; then
             SRC="app/build/outputs/apk/release/app-release.apk"
+            if [[ ! -f "$SRC" ]]; then
+              SRC="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+            fi
             OUT="dist/danbao-erge-tv-v${{ steps.meta.outputs.version }}.apk"
           else
             SRC="app/build/outputs/apk/debug/app-debug.apk"
             OUT="dist/danbao-erge-tv-ci-${GITHUB_RUN_NUMBER}.apk"
           fi
+          test -f "$SRC"
           cp "$SRC" "$OUT"
           ls -lh "$OUT"
           echo "path=${OUT}" >> "$GITHUB_OUTPUT"
