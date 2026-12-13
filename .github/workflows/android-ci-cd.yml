@@ -1,0 +1,122 @@
+name: Android TV CI/CD
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: '可选：手动发布版本号（如 1.0.1），留空则仅执行构建验证'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Android TV APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve build version & mode
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF#refs/tags/v}"
+            echo "version=${VER}" >> "$GITHUB_OUTPUT"
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
+            echo "tag=v${VER}" >> "$GITHUB_OUTPUT"
+          elif [[ -n "${{ github.event.inputs.release_version }}" ]]; then
+            VER="${{ github.event.inputs.release_version }}"
+            VER="${VER#v}"
+            echo "version=${VER}" >> "$GITHUB_OUTPUT"
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
+            echo "tag=v${VER}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=1.0.0-ci.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+            echo "is_release=false" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Decode optional Release Keystore
+        if: env.KEYSTORE_BASE64 != ''
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/release.jks"
+          echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Build Debug APK (CI)
+        if: steps.meta.outputs.is_release != 'true'
+        env:
+          BAIDU_APP_KEY: ${{ secrets.BAIDU_APP_KEY }}
+          BAIDU_SECRET_KEY: ${{ secrets.BAIDU_SECRET_KEY }}
+          BAIDU_ROOT_DIR: ${{ secrets.BAIDU_ROOT_DIR }}
+          GITHUB_UPDATE_REPO: ${{ github.repository }}
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Build Release APK (CD)
+        if: steps.meta.outputs.is_release == 'true'
+        env:
+          APP_VERSION_NAME: ${{ steps.meta.outputs.version }}
+          BAIDU_APP_KEY: ${{ secrets.BAIDU_APP_KEY }}
+          BAIDU_SECRET_KEY: ${{ secrets.BAIDU_SECRET_KEY }}
+          BAIDU_ROOT_DIR: ${{ secrets.BAIDU_ROOT_DIR }}
+          GITHUB_UPDATE_REPO: ${{ github.repository }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Prepare named APK output
+        id: apk
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [[ "${{ steps.meta.outputs.is_release }}" == "true" ]]; then
+            SRC="app/build/outputs/apk/release/app-release.apk"
+            OUT="dist/danbao-erge-tv-v${{ steps.meta.outputs.version }}.apk"
+          else
+            SRC="app/build/outputs/apk/debug/app-debug.apk"
+            OUT="dist/danbao-erge-tv-ci-${GITHUB_RUN_NUMBER}.apk"
+          fi
+          cp "$SRC" "$OUT"
+          ls -lh "$OUT"
+          echo "path=${OUT}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: danbao-erge-tv-apk-${{ steps.meta.outputs.version }}
+          path: ${{ steps.apk.outputs.path }}
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.is_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: 蛋宝儿歌 TV ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: ${{ steps.apk.outputs.path }}

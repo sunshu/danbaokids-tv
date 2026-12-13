@@ -1,0 +1,10 @@
+# 复制本文件为 local.properties 并填入你自己的配置（local.properties 已被 .gitignore 忽略，不会上传）
+sdk.dir=/path/to/Android/Sdk
+
+# 百度网盘开放平台应用凭证（https://pan.baidu.com/union）
+BAIDU_APP_KEY=
+BAIDU_SECRET_KEY=
+BAIDU_ROOT_DIR=/蛋宝儿歌
+
+# 可选：用于 App 内自动检查更新的 GitHub 仓库（格式 owner/repo）
+GITHUB_UPDATE_REPO=

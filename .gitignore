@@ -1,0 +1,21 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+
+# Secrets, keys & build binaries
+*.apk
+*.aab
+*.ap_
+*.jks
+*.keystore
+*.p12
+.env
+.env.*
+google-services.json
