@@ -29,14 +29,14 @@ val resolvedVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull()
         (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
     }
 
-val releaseStorePath = System.getenv("ANDROID_KEYSTORE_PATH")
-val releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
-val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
-val releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
-val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
-    !releaseStorePassword.isNullOrBlank() &&
-    !releaseKeyAlias.isNullOrBlank() &&
-    !releaseKeyPassword.isNullOrBlank() &&
+val releaseStorePath = configProp("ANDROID_KEYSTORE_PATH")
+val releaseStorePassword = configProp("ANDROID_KEYSTORE_PASSWORD")
+val releaseKeyAlias = configProp("ANDROID_KEY_ALIAS")
+val releaseKeyPassword = configProp("ANDROID_KEY_PASSWORD")
+val hasReleaseSigning = releaseStorePath.isNotBlank() &&
+    releaseStorePassword.isNotBlank() &&
+    releaseKeyAlias.isNotBlank() &&
+    releaseKeyPassword.isNotBlank() &&
     file(releaseStorePath).exists()
 
 android {
@@ -59,7 +59,7 @@ android {
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
-                storeFile = file(releaseStorePath!!)
+                storeFile = file(releaseStorePath)
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
