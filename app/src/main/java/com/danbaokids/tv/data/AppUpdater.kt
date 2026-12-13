@@ -2,6 +2,9 @@ package com.danbaokids.tv.data
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.google.gson.Gson
 import com.google.gson.JsonObject
@@ -129,6 +132,18 @@ class AppUpdater(private val repo: MediaRepository) {
         ownerRepo: String,
         currentVersionName: String
     ): Result<AppUpdateInfo?> = runCatching {
+        // 1. 优先尝试 GitHub REST API（含完整 Release Notes 与文件大小）
+        val apiAttempt = runCatching { checkGithubViaApi(ownerRepo, currentVersionName) }
+        if (apiAttempt.isSuccess) return@runCatching apiAttempt.getOrNull()
+
+        // 2. API 遇到 403 限流或网络异常时，自动回退至网页 302 跳转 + expanded_assets 解析（无限流、国内直连可用）
+        checkGithubViaWebFallback(ownerRepo, currentVersionName)
+    }
+
+    private fun checkGithubViaApi(
+        ownerRepo: String,
+        currentVersionName: String
+    ): AppUpdateInfo? {
         val apiUrl = "https://api.github.com/repos/$ownerRepo/releases/latest"
         val req = Request.Builder()
             .url(apiUrl)
@@ -138,17 +153,17 @@ class AppUpdater(private val repo: MediaRepository) {
             .build()
 
         httpClient.newCall(req).execute().use { resp ->
-            if (resp.code == 404) return@runCatching null
+            if (resp.code == 404) return null
             if (!resp.isSuccessful) error("HTTP ${resp.code}")
             val text = resp.body?.string().orEmpty()
             val json = gson.fromJson(text, JsonObject::class.java)
             val tagName = json.get("tag_name")?.asString?.trim().orEmpty()
-            val remoteVer = extractVersion(tagName) ?: return@runCatching null
+            val remoteVer = extractVersion(tagName) ?: return null
             if (compareVersions(remoteVer, currentVersionName) <= 0) {
-                return@runCatching null
+                return null
             }
 
-            val assets = json.getAsJsonArray("assets") ?: return@runCatching null
+            val assets = json.getAsJsonArray("assets") ?: return null
             var apkName = ""
             var downloadUrl = ""
             var sizeBytes = 0L
@@ -162,11 +177,11 @@ class AppUpdater(private val repo: MediaRepository) {
                     break
                 }
             }
-            if (downloadUrl.isBlank()) return@runCatching null
+            if (downloadUrl.isBlank()) return null
 
             val notes = json.get("body")?.asString?.trim().orEmpty()
                 .ifBlank { "GitHub 发布新版本 v$remoteVer" }
-            AppUpdateInfo(
+            return AppUpdateInfo(
                 versionName = remoteVer,
                 fileName = apkName,
                 downloadUrl = downloadUrl,
@@ -175,6 +190,59 @@ class AppUpdater(private val repo: MediaRepository) {
                 source = UpdateSource.GITHUB
             )
         }
+    }
+
+    private fun checkGithubViaWebFallback(
+        ownerRepo: String,
+        currentVersionName: String
+    ): AppUpdateInfo? {
+        val noRedirectClient = httpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+
+        val latestReq = Request.Builder()
+            .url("https://github.com/$ownerRepo/releases/latest")
+            .header("User-Agent", "DanbaoKids-TV")
+            .get()
+            .build()
+
+        val tagName = noRedirectClient.newCall(latestReq).execute().use { resp ->
+            val loc = resp.header("Location").orEmpty()
+            if (loc.contains("/releases/tag/")) {
+                loc.substringAfter("/releases/tag/").substringBefore("?").trim()
+            } else {
+                ""
+            }
+        }
+        if (tagName.isBlank()) return null
+
+        val remoteVer = extractVersion(tagName) ?: return null
+        if (compareVersions(remoteVer, currentVersionName) <= 0) return null
+
+        // 解析该 tag 下的实际 .apk 下载路径
+        val assetsReq = Request.Builder()
+            .url("https://github.com/$ownerRepo/releases/expanded_assets/$tagName")
+            .header("User-Agent", "DanbaoKids-TV")
+            .get()
+            .build()
+
+        val apkPath = httpClient.newCall(assetsReq).execute().use { resp ->
+            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+            val html = resp.body?.string().orEmpty()
+            Regex("href=\"([^\"]+\\.apk)\"", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1).orEmpty()
+        }
+        if (apkPath.isBlank()) return null
+
+        val fullUrl = if (apkPath.startsWith("http")) apkPath else "https://github.com$apkPath"
+        val fileName = fullUrl.substringAfterLast('/')
+        return AppUpdateInfo(
+            versionName = remoteVer,
+            fileName = fileName,
+            downloadUrl = fullUrl,
+            releaseNotes = "检测到 GitHub 新版本 v$remoteVer，支持国内加速下载升级。",
+            source = UpdateSource.GITHUB
+        )
     }
 
     suspend fun downloadApk(
@@ -197,8 +265,9 @@ class AppUpdater(private val repo: MediaRepository) {
                 }
                 UpdateSource.GITHUB -> {
                     listOf(
-                        info.downloadUrl to "DanbaoKids-TV",
-                        "https://ghfast.top/${info.downloadUrl}" to "DanbaoKids-TV"
+                        "https://ghfast.top/${info.downloadUrl}" to "DanbaoKids-TV",
+                        "https://gh-proxy.com/${info.downloadUrl}" to "DanbaoKids-TV",
+                        info.downloadUrl to "DanbaoKids-TV"
                     )
                 }
             }
@@ -267,6 +336,20 @@ class AppUpdater(private val repo: MediaRepository) {
     }
 
     fun installApk(context: Context, apkFile: File): Result<Unit> = runCatching {
+        // Android 8.0+ 若尚未授予「安装未知应用」权限，引导打开系统授权开关
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(permIntent) }
+            error("请先在系统设置中开启「允许安装未知应用」，返回后再点一次「立即安装」")
+        }
+
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",

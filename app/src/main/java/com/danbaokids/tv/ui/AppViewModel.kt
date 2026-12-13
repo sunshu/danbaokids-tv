@@ -128,6 +128,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             minSplash.join()
             ensureActiveSeriesLoaded()
             _uiState.update { it.copy(showSplash = false) }
+            // 启动后后台静默检查新版本（有新版本自动弹窗提示，无新版本静默不打扰）
+            checkForUpdate(silent = true)
         }
     }
 
